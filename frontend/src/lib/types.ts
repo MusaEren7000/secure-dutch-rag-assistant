@@ -76,6 +76,8 @@ export interface ChunkDetailResponse {
   status_note: string | null;
   is_demo: boolean;
   content: string;
+  has_pdf_preview?: boolean;
+  pdf_page_count?: number | null;
 }
 
 export interface IndexStatusResponse {

@@ -2,7 +2,10 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 
 import { SafeAnswerMarkdown, tokenizeForReveal } from "@/components/SafeAnswerMarkdown";
-import { splitTextWithHighlight } from "@/components/SourcePassageDrawer";
+import {
+  SourcePassageDrawer,
+  splitTextWithHighlight,
+} from "@/components/SourcePassageDrawer";
 import {
   cleanPassagePreview,
   formatPassageForReading,
@@ -186,5 +189,51 @@ describe("SafeAnswerMarkdown beveiligingstests", () => {
       const boldMarkers = (prefix.match(/\*\*/g) ?? []).length;
       expect(boldMarkers % 2).toBe(0);
     }
+  });
+
+  it("toont het tabblad Originele PDF alleen wanneer PDF-preview beschikbaar is", () => {
+    const basePassage = {
+      chunk_id: "00000000-0000-0000-0000-000000000001",
+      document_id: "00000000-0000-0000-0000-000000000010",
+      title: "Reiskosten- en Thuiswerkregeling 2026",
+      filename: "hr-04-reiskosten-thuiswerk-2026.pdf",
+      file_type: "pdf",
+      category: "hr",
+      page_number: 2,
+      section_title: "1. Reiskostenvergoeding",
+      document_date: "2026-01-01",
+      access_level: 1,
+      status_note: null,
+      is_demo: true,
+      content: "De reiskostenvergoeding bedraagt € 0,23 per kilometer.",
+    };
+
+    const withPdfHtml = renderToStaticMarkup(
+      <SourcePassageDrawer
+        open
+        loading={false}
+        error={null}
+        passage={{ ...basePassage, has_pdf_preview: true, pdf_page_count: 3 }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(withPdfHtml).toContain("Tekstpassage");
+    expect(withPdfHtml).toContain("Originele PDF (p. 2)");
+
+    const withoutPdfHtml = renderToStaticMarkup(
+      <SourcePassageDrawer
+        open
+        loading={false}
+        error={null}
+        passage={{
+          ...basePassage,
+          file_type: "md",
+          has_pdf_preview: false,
+          pdf_page_count: null,
+        }}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(withoutPdfHtml).not.toContain("Originele PDF");
   });
 });

@@ -53,8 +53,8 @@ De applicatie is opgebouwd met **Python 3.12**, **FastAPI**, **Pydantic v2**, **
   - In `hardened` worden alle documenten, titels, bestandsnamen en gebruikersvragen afgebakend in XML-blokken (`<bron_fragment status="ONVERTROUWDE_BRONDATA">`), worden XML-delimiters geëscapet en worden injectiepatronen gelogd als veilige alert-labels (nooit brontekst of geheimen).
   - `baseline` schakelt **uitsluitend** deze prompt-injection-mitigaties uit voor lokale A/B-vergelijking. Authenticatie, CSRF, RLS, citatievalidatie en HTML-sanitisatie blijven altijd actief. **Startup-guard:** `SECURITY_PROFILE=baseline` weigert op te starten tenzij `APP_ENV=local`.
   - **Veilige uploads:** alleen `.pdf`, `.docx` en `.md` (max. `10 MB`), streaming-limiet, magic-byte controle, blokkade van PDF `/JS`/`/JavaScript`/`/Launch`, DOCX `vbaProject.bin`-macro's, XXE (`DOCTYPE`/`ENTITY`) en ZIP-bombs (`> 30 MB` of ratio `> 50:1`).
-  - **Veilige uitvoer:** Markdown-sanitizer stript externe afbeeldingen, blokkeert `javascript:`-links en escapet ruwe HTML-tags (met behoud van tekst als `< € 1.000` en `[1]`), aangevuld met een strikte Content Security Policy (`img-src 'self' data:; connect-src 'self'`).
-  - **Limieten & privacy-veilige logs:** per-gebruiker rate limiting, dagelijkse vragen-/budgetlimiet in PostgreSQL (`usage_ledger`) en JSON-logging met automatische secret-redaction (zonder API-sleutels of volledige documentinhoud).
+  - **Veilige uitvoer:** Markdown-sanitizer stript externe afbeeldingen, blokkeert `javascript:`-links en escapet ruwe HTML-tags (met behoud van tekst als `< € 1.000` en `[1]`), aangevuld met een strikte Content Security Policy (`img-src 'self' data:; connect-src 'self'`). Klikken op een bronverwijzing opent zowel de **gemarkeerde tekstpassage** als (voor PDF's) de **originele PDF-pagina** (server-side gerenderd naar PNG via `pypdfium2` + RLS-beveiligde downloadlink, zodat CSP en `X-Frame-Options: DENY` volledig intact blijven).
+  - **Gedeelde limieten & privacy-veilige logs:** multi-replica veilige sliding-window rate limiter in PostgreSQL (`rate_limit_events` + `pg_advisory_xact_lock`), dagelijkse vragen-/budgetlimiet in PostgreSQL (`usage_ledger`) en JSON-logging met automatische secret-redaction (zonder API-sleutels of volledige documentinhoud).
 
 ---
 
@@ -231,11 +231,11 @@ Bij het opstarten voert `python -m app.scripts.bootstrap` automatisch uit:
 │   │   ├── auth/                # Argon2id, sessiecookies, CSRF, dependencies, demo-seed
 │   │   ├── chat/                # prompts (hardened/baseline), followup rewrite, citations, title_generator, pdf_export, pricing, service
 │   │   ├── evaluation/          # schemas, grader, runner, report_markdown
-│   │   ├── ingestion/           # validatie, PDF/DOCX/MD-parsers, offline NL-OCR, chunker, 50 demo-docs
+│   │   ├── ingestion/           # validatie, PDF/DOCX/MD-parsers, offline NL-OCR, veilige PDF-previewopslag, chunker, 50 demo-docs
 │   │   ├── providers/           # ModelProvider interface + Gemini & Ollama + retry/vectors
 │   │   ├── retrieval/           # indexing (per-model HNSW, batch commits), hybrid search (RRF + scope) & rerank
 │   │   ├── scripts/             # bootstrap.py & run_eval.py
-│   │   └── security/            # logging redaction, sanitize, injection, rate limits & daily cap
+│   │   └── security/            # logging redaction, sanitize, injection, gedeelde PG rate limits & daily cap
 │   └── tests/                   # 90 geautomatiseerde unit-, RLS-, provider- en integratietests
 ├── frontend/
 │   └── src/                     # Login, Chat (vloeiende weergave, SSE-stappen, Ctrl+K, Ctrl+B, PDF-export), Documenten (versie-diff & batch-upload), Evaluatie (Live Security-test & Audit CSV) (100% NL)
@@ -297,9 +297,8 @@ Uitgaande van gemiddeld ~4.000 input-tokens (vraag + systeemprompt + 6 bronfragm
 ## 6. Bekende beperkingen (eerlijk overzicht)
 
 1. **Eén deterministische evaluatie-opmerking (`run_20261230_005152_hardened`):** `Q03` miste het verplichte getal `27` (`96,7%` antwoordjuistheid, eerlijk gerapporteerd i.p.v. achteraf oppoetsen). Citaties kwamen op `100,0%` (30/30).
-2. **In-memory rate limiter per proces:** De dagelijkse vragen- en budgetlimiet staat centraal in PostgreSQL (`usage_ledger`), maar het schuivende rate-limitvenster per minuut draait lokaal in het geheugen van het backend-proces. Bij meerdere backend-replicas is Redis aanbevolen.
 
-*(Eerdere beperkingen zoals `localStorage`-chatgeschiedenis, de ontbrekende `"developer mode"`/`"act as"`-regex en ontbrekende OCR voor gescande PDF's zijn inmiddels opgelost: gesprekken staan server-side in PostgreSQL met per-user `FORCE RLS` en gescande PDF's vallen automatisch terug op offline Nederlandse Tesseract OCR.)*
+*(Eerdere beperkingen zoals `localStorage`-chatgeschiedenis, de ontbrekende `"developer mode"`/`"act as"`-regex, ontbrekende OCR voor gescande PDF's en de in-memory rate limiter zijn inmiddels opgelost: gesprekken staan server-side in PostgreSQL met per-user `FORCE RLS`, gescande PDF's vallen terug op offline Nederlandse Tesseract OCR en de sliding-window rate limiter draait gedeeld in PostgreSQL via `rate_limit_events` + `pg_advisory_xact_lock`.)*
 
 ---
 

@@ -17,6 +17,7 @@ from fastapi import (
     Form,
     HTTPException,
     Query,
+    Response,
     UploadFile,
     status,
 )
@@ -38,6 +39,12 @@ from app.db.models import Document, DocumentCategory, DocumentChunk
 from app.db.session import create_admin_engine
 from app.ingestion.exceptions import IngestionError
 from app.ingestion.service import ingest_document_bytes
+from app.ingestion.storage import (
+    delete_stored_document_file,
+    load_document_pdf_bytes,
+    render_pdf_page_png,
+    safe_pdf_header_filename,
+)
 from app.ingestion.validation import read_upload_limited
 from app.providers.errors import ProviderError
 from app.providers.factory import get_embedding_provider
@@ -528,6 +535,115 @@ def compare_documents(
     )
 
 
+@router.get("/{document_id}/file")
+def get_document_pdf_file(
+    document_id: uuid.UUID,
+    download: bool = Query(default=False),
+    ctx: AuthenticatedContext = Depends(require_authenticated_user),
+    db: Session = Depends(get_rls_db),
+) -> Response:
+    """Geef de originele PDF terug als de gebruiker voldoende rechten heeft (anders 404)."""
+    doc = db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.access_level <= ctx.user.access_level,
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document niet gevonden.",
+        )
+    if doc.file_type != "pdf":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Origineel PDF-bestand is niet beschikbaar.",
+        )
+    pdf_bytes = load_document_pdf_bytes(doc)
+    if pdf_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Origineel PDF-bestand is niet beschikbaar.",
+        )
+
+    disposition = "attachment" if download else "inline"
+    safe_name = safe_pdf_header_filename(doc.filename)
+    return Response(
+        content=pdf_bytes,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f'{disposition}; filename="{safe_name}"',
+            "Cache-Control": "private, no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
+@router.get("/{document_id}/pages/{page_number}.png")
+def get_document_pdf_page_png(
+    document_id: uuid.UUID,
+    page_number: int,
+    ctx: AuthenticatedContext = Depends(require_authenticated_user),
+    db: Session = Depends(get_rls_db),
+) -> Response:
+    """Render één PDF-pagina veilig naar PNG zodat de strikte CSP intact blijft."""
+    if page_number < 1 or page_number > 500:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pagina niet gevonden.",
+        )
+    settings = get_settings()
+    enforce_user_rate_limit(
+        ctx.user.id,
+        "pdf_page",
+        max(60, settings.rate_limit_requests_per_minute * 3),
+    )
+    doc = db.execute(
+        select(Document).where(
+            Document.id == document_id,
+            Document.access_level <= ctx.user.access_level,
+        )
+    ).scalar_one_or_none()
+    if doc is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document niet gevonden.",
+        )
+    if doc.file_type != "pdf":
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Origineel PDF-bestand is niet beschikbaar.",
+        )
+    pdf_bytes = load_document_pdf_bytes(doc)
+    if pdf_bytes is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Origineel PDF-bestand is niet beschikbaar.",
+        )
+
+    try:
+        png_bytes, page_count = render_pdf_page_png(
+            doc.content_sha256,
+            pdf_bytes,
+            page_number,
+        )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Pagina niet gevonden.",
+        ) from exc
+
+    return Response(
+        content=png_bytes,
+        media_type="image/png",
+        headers={
+            "Cache-Control": "private, max-age=300",
+            "X-PDF-Page-Count": str(page_count),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
+
+
 @router.get("/{document_id}", response_model=DocumentDetail)
 def get_document_detail(
     document_id: uuid.UUID,
@@ -687,6 +803,7 @@ def delete_document(
     doc_title = doc.title
     db.delete(doc)
     db.commit()
+    delete_stored_document_file(document_id)
 
     record_audit_event(
         db,

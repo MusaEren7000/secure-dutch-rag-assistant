@@ -14,6 +14,7 @@ from app.db.models import Document, DocumentChunk
 from app.ingestion.chunker import chunk_segments
 from app.ingestion.exceptions import IngestionError
 from app.ingestion.parsers import parse_document_bytes
+from app.ingestion.storage import save_uploaded_pdf
 from app.ingestion.validation import sanitize_filename, validate_file_bytes
 
 logger = logging.getLogger(__name__)
@@ -96,6 +97,9 @@ def ingest_document_bytes(
         )
 
     db.commit()
+
+    if file_type == "pdf" and not is_demo:
+        save_uploaded_pdf(document.id, data)
 
     # Log uitsluitend niet-gevoelige metadata, nooit de documentinhoud.
     logger.info(

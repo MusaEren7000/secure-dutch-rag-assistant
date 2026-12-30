@@ -9,15 +9,17 @@ import time
 import uuid
 from collections import defaultdict, deque
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.config import Settings
-from app.db.models import UsageLedger
+from app.db.models import RateLimitEvent, UsageLedger
+from app.db.session import get_runtime_engine
 
 
 class SlidingWindowRateLimiter:
@@ -60,8 +62,72 @@ class SlidingWindowRateLimiter:
             self._buckets.clear()
 
 
-_api_rate_limiter = SlidingWindowRateLimiter(window_seconds=60.0)
-_login_rate_limiter = SlidingWindowRateLimiter(window_seconds=60.0)
+class PostgresSlidingWindowRateLimiter:
+    """Multi-replica veilige rate limiter op basis van PostgreSQL + advisory lock.
+
+    Opent altijd een eigen korte transactie op de runtime-engine zodat een
+    lopende `SET LOCAL` RLS-transactie van de aanroeper nooit wordt verstoord.
+    """
+
+    def __init__(self, *, window_seconds: float = 60.0) -> None:
+        self._window_seconds = window_seconds
+
+    def check_and_consume(self, key: str, max_requests: int) -> tuple[bool, int]:
+        """Controleer en registreer één verzoek atomisch in PostgreSQL.
+
+        Retourneert (toegestaan, retry_after_seconden).
+        """
+        bucket_key = key[:128]
+        with Session(get_runtime_engine()) as rl_db:
+            rl_db.execute(
+                text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"),
+                {"k": bucket_key},
+            )
+            now_ts = rl_db.execute(select(func.now())).scalar_one()
+            cutoff = now_ts - timedelta(seconds=self._window_seconds)
+
+            rl_db.execute(
+                delete(RateLimitEvent).where(
+                    RateLimitEvent.bucket_key == bucket_key,
+                    RateLimitEvent.created_at <= cutoff,
+                )
+            )
+            count_val, oldest_ts = rl_db.execute(
+                select(
+                    func.count(RateLimitEvent.id),
+                    func.min(RateLimitEvent.created_at),
+                ).where(RateLimitEvent.bucket_key == bucket_key)
+            ).one()
+
+            if int(count_val or 0) >= max_requests and oldest_ts is not None:
+                elapsed = (now_ts - oldest_ts).total_seconds()
+                retry_after = max(1, math.ceil(self._window_seconds - elapsed))
+                rl_db.commit()
+                return False, retry_after
+
+            rl_db.add(
+                RateLimitEvent(
+                    id=uuid.uuid4(),
+                    bucket_key=bucket_key,
+                    created_at=now_ts,
+                )
+            )
+            rl_db.commit()
+            return True, 0
+
+    def reset(self) -> None:
+        """Wis alle actieve rate-limit tellers in PostgreSQL (voor tests)."""
+        try:
+            with Session(get_runtime_engine()) as rl_db:
+                rl_db.execute(delete(RateLimitEvent))
+                rl_db.commit()
+        except SQLAlchemyError:
+            # Bij unit tests zonder draaiende/gemigreerde DB veilig negeren.
+            pass
+
+
+_api_rate_limiter = PostgresSlidingWindowRateLimiter(window_seconds=60.0)
+_login_rate_limiter = PostgresSlidingWindowRateLimiter(window_seconds=60.0)
 
 LOGIN_MAX_ATTEMPTS_PER_MINUTE = 15
 

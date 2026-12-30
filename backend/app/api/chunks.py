@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.dependencies import AuthenticatedContext, get_rls_db, require_authenticated_user
 from app.db.models import Document, DocumentChunk
+from app.ingestion.storage import get_pdf_page_count, load_document_pdf_bytes
 
 router = APIRouter(prefix="/api/chunks", tags=["chunks"])
 
@@ -32,6 +33,8 @@ class ChunkDetailResponse(BaseModel):
     status_note: str | None
     is_demo: bool
     content: str
+    has_pdf_preview: bool = False
+    pdf_page_count: int | None = None
 
 
 @router.get("/{chunk_id}", response_model=ChunkDetailResponse)
@@ -57,6 +60,20 @@ def get_chunk_detail(
         )
 
     chunk, doc = row
+    has_pdf_preview = False
+    pdf_page_count: int | None = None
+    if doc.file_type == "pdf":
+        pdf_bytes = load_document_pdf_bytes(doc)
+        if pdf_bytes is not None:
+            try:
+                count = get_pdf_page_count(doc.content_sha256, pdf_bytes)
+                if count > 0:
+                    has_pdf_preview = True
+                    pdf_page_count = count
+            except Exception:
+                has_pdf_preview = False
+                pdf_page_count = None
+
     return ChunkDetailResponse(
         chunk_id=chunk.id,
         document_id=doc.id,
@@ -71,4 +88,6 @@ def get_chunk_detail(
         status_note=doc.status_note,
         is_demo=doc.is_demo,
         content=chunk.content,
+        has_pdf_preview=has_pdf_preview,
+        pdf_page_count=pdf_page_count,
     )

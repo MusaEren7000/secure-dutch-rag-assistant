@@ -171,7 +171,29 @@ def render_pdf(spec: DemoDocSpec) -> bytes:
         canvas.saveState()
         canvas.setFont(font_bold, 7.5)
         canvas.setFillColorRGB(0.65, 0.25, 0.05)
-        canvas.drawCentredString(A4[0] / 2, A4[1] - 1.1 * cm, DEMO_BANNER)
+        canvas.drawCentredString(
+            A4[0] / 2,
+            A4[1] - 0.95 * cm,
+            (
+                "DEMO DATA — VOLLEDIG FICTIEF ACCOUNTANTSKANTOOR "
+                "(Van der Berg & De Vries Accountants B.V.)"
+            ),
+        )
+        canvas.setFont(font_regular, 7.0)
+        canvas.setFillColorRGB(0.42, 0.46, 0.52)
+        canvas.drawCentredString(
+            A4[0] / 2,
+            A4[1] - 1.35 * cm,
+            "Geen echte bedrijven, personen, BSN's of IBAN's.",
+        )
+        canvas.setStrokeColorRGB(0.86, 0.89, 0.93)
+        canvas.setLineWidth(0.6)
+        canvas.line(
+            2.0 * cm,
+            A4[1] - 1.65 * cm,
+            A4[0] - 2.0 * cm,
+            A4[1] - 1.65 * cm,
+        )
         canvas.setFont(font_regular, 8)
         canvas.setFillColorRGB(0.35, 0.40, 0.45)
         page_num = getattr(pdf_doc, "page", 1)
