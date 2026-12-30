@@ -1,0 +1,27 @@
+# Secrets & local environment
+.env
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Node / Next.js
+node_modules/
+.next/
+out/
+next-env.d.ts
+
+# Local data / tooling
+pgdata/
+data/uploads/
+.tavily/
+.DS_Store
+Thumbs.db
